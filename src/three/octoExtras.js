@@ -45,21 +45,30 @@ export function createSuctionPadGeometry(radius = 2.0, height = 0.85) {
 }
 
 /**
- * 5 suction pads along the inner/front surface of each uniform blunt tentacle
- * (No separate tip sphere — blunt tip is integrated cleanly in the tentacle mesh!)
+ * Exactly 3 suction pads along the inner/front surface of EVERY tentacle ('left', 'right', 'neck').
  */
 export function buildTentacleAttachments(side, suctionMat) {
   const group = new THREE.Group();
-  const isRight = side === 'right';
-  const inwardDir = new THREE.Vector3(isRight ? -0.78 : 0.78, 0, 0.62).normalize();
 
-  const padSpecs = [
-    { t: 0.34, radius: 2.05, offset: 4.15 },
-    { t: 0.48, radius: 1.98, offset: 4.10 },
-    { t: 0.62, radius: 1.92, offset: 4.08 },
-    { t: 0.76, radius: 1.85, offset: 4.05 },
-    { t: 0.89, radius: 1.75, offset: 3.98 },
-  ];
+  let inwardDir;
+  let padSpecs;
+
+  if (side === 'neck') {
+    inwardDir = new THREE.Vector3(0, 0, 1).normalize();
+    padSpecs = [
+      { t: 0.32, radius: 1.82, offset: 3.55 },
+      { t: 0.50, radius: 1.70, offset: 3.12 },
+      { t: 0.68, radius: 1.56, offset: 2.62 },
+    ];
+  } else {
+    const isRight = side === 'right';
+    inwardDir = new THREE.Vector3(isRight ? -0.78 : 0.78, 0, 0.62).normalize();
+    padSpecs = [
+      { t: 0.38, radius: 2.05, offset: 4.14 },
+      { t: 0.60, radius: 1.95, offset: 4.10 },
+      { t: 0.82, radius: 1.84, offset: 4.04 },
+    ];
+  }
 
   const pads = padSpecs.map((spec, idx) => {
     const geo = createSuctionPadGeometry(spec.radius, 0.85);
@@ -95,11 +104,6 @@ export function updateTentacleAttachments(rig, attachments) {
   }
 }
 
-/**
- * Builds two suction-pad-shaped interactive buttons on front-left & front-right of baseHub:
- * - Power/Bluetooth button (-10.6, 8.2, 18.2)
- * - Light button (+10.6, 8.2, 18.2)
- */
 function createButtonIconTexture(symbol, bgHex, fgHex) {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -126,9 +130,44 @@ function createButtonIconTexture(symbol, bgHex, fgHex) {
   return tex;
 }
 
-export function buildSuctionButtons(suctionMat) {
-  const group = new THREE.Group();
+function createSingleSuctionButton(action, suctionMat, capMat, ringColor, padRadius = 2.65) {
+  const btnGroup = new THREE.Group();
 
+  const cup = new THREE.Mesh(createSuctionPadGeometry(padRadius, 1.05), suctionMat);
+  cup.castShadow = true;
+  cup.userData.buttonAction = action;
+  btnGroup.add(cup);
+
+  const face = new THREE.Mesh(
+    new THREE.CylinderGeometry(padRadius * 0.64, padRadius * 0.64, 0.28, 28),
+    capMat
+  );
+  face.position.y = 0.42;
+  face.userData.buttonAction = action;
+  btnGroup.add(face);
+
+  const glowRing = new THREE.Mesh(
+    new THREE.TorusGeometry(padRadius * 0.76, 0.16, 12, 32),
+    new THREE.MeshBasicMaterial({
+      color: ringColor,
+      transparent: true,
+      opacity: 0.78,
+    })
+  );
+  glowRing.rotation.x = Math.PI / 2;
+  glowRing.position.y = 0.56;
+  glowRing.userData.buttonAction = action;
+  btnGroup.add(glowRing);
+
+  return { action, btnGroup, glowRing, capMat };
+}
+
+/**
+ * Builds:
+ * - Power/Bluetooth suction button on front-left of body (-10.5, 8.3, 18.3)
+ * - Light suction button mounted directly onto the lamp tentacle (lampNeck)
+ */
+export function buildSuctionButtons(suctionMat) {
   const powerTex = createButtonIconTexture('⏻', '#f2effa', '#5f49a8');
   const lightTex = createButtonIconTexture('☀', '#fff6e8', '#d9822b');
 
@@ -146,145 +185,281 @@ export function buildSuctionButtons(suctionMat) {
     emissiveIntensity: 0.25,
   });
 
-  const specs = [
-    {
-      action: 'power',
-      pos: new THREE.Vector3(-10.5, 8.3, 18.3),
-      normal: new THREE.Vector3(-0.48, 0.28, 0.83).normalize(),
-      capMat: powerCapMat,
-    },
-    {
-      action: 'light',
-      pos: new THREE.Vector3(10.5, 8.3, 18.3),
-      normal: new THREE.Vector3(0.48, 0.28, 0.83).normalize(),
-      capMat: lightCapMat,
-    },
-  ];
+  const powerBtn = createSingleSuctionButton('power', suctionMat, powerCapMat, '#5eead4', 2.75);
+  powerBtn.btnGroup.position.set(-10.5, 8.3, 18.3);
+  powerBtn.btnGroup.quaternion.setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(-0.48, 0.28, 0.83).normalize()
+  );
 
-  const buttons = specs.map((s) => {
-    const btnGroup = new THREE.Group();
-    btnGroup.position.copy(s.pos);
-    btnGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), s.normal);
+  const lightBtn = createSingleSuctionButton('light', suctionMat, lightCapMat, '#ffcf7d', 2.35);
+  lightBtn.t = 0.78;
+  lightBtn.offset = 2.65;
+  lightBtn.localDir = new THREE.Vector3(0.86, 0.06, 0.50).normalize();
 
-    const cup = new THREE.Mesh(createSuctionPadGeometry(2.75, 1.1), suctionMat);
-    cup.castShadow = true;
-    cup.userData.buttonAction = s.action;
-    btnGroup.add(cup);
+  return { powerBtn, lightBtn };
+}
 
-    const face = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 1.75, 0.28, 28), s.capMat);
-    face.position.y = 0.42;
-    face.userData.buttonAction = s.action;
-    btnGroup.add(face);
-
-    const glowRing = new THREE.Mesh(
-      new THREE.TorusGeometry(2.1, 0.16, 12, 32),
-      new THREE.MeshBasicMaterial({
-        color: s.action === 'power' ? '#5eead4' : '#ffcf7d',
-        transparent: true,
-        opacity: 0.75,
-      })
-    );
-    glowRing.rotation.x = Math.PI / 2;
-    glowRing.position.y = 0.56;
-    glowRing.userData.buttonAction = s.action;
-    btnGroup.add(glowRing);
-
-    group.add(btnGroup);
-    return { action: s.action, btnGroup, glowRing, capMat: s.capMat };
-  });
-
-  return { group, buttons };
+export function updateLampLightButton(neckRig, lightBtn, bounce = 0) {
+  const frame = neckRig.getFrameAt(lightBtn.t);
+  _worldDir.copy(lightBtn.localDir).applyQuaternion(frame.quaternion).normalize();
+  lightBtn.btnGroup.position.copy(frame.position).addScaledVector(_worldDir, lightBtn.offset);
+  _rotQ.setFromUnitVectors(_upVec, _worldDir);
+  lightBtn.btnGroup.quaternion.copy(_rotQ);
+  lightBtn.btnGroup.scale.setScalar(1 - bounce * 0.18);
 }
 
 /**
- * Builds the modular head assembly socket on baseHub & matching plug under headDome
+ * Builds the modular rounded spherical head assembly socket inside the Rhino bowl (Y ~ 8.57..16.29)
+ * & matching curved magnetic cap under headDome (R ~ 12.0).
  */
+function createCurvedMagnetDishGeometry(sphereR = 11.9, maxTheta = 0.44, thickness = 0.22) {
+  const pts = [];
+  const steps = 12;
+  const centerY = 20.57;
+  for (let i = 0; i <= steps; i++) {
+    const th = (i / steps) * maxTheta;
+    pts.push(new THREE.Vector2(Math.sin(th) * sphereR, centerY - Math.cos(th) * sphereR));
+  }
+  for (let i = steps; i >= 0; i--) {
+    const th = (i / steps) * maxTheta;
+    const r = sphereR - thickness;
+    pts.push(new THREE.Vector2(Math.sin(th) * r, centerY - Math.cos(th) * r));
+  }
+  const geo = new THREE.LatheGeometry(pts, 40);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export function buildHeadAssemblyModules(rimMat, coreMat) {
-  // Socket inside baseHub top (Y ~ 15.8)
+  // Smooth rounded concave cradle magnet inside baseHub's spherical bowl (y = 8.57..16.29)
   const bodySocket = new THREE.Group();
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(9.2, 9.6, 0.9, 40), rimMat);
-  collar.position.set(0, 16.05, 0);
-  bodySocket.add(collar);
 
-  // Speaker grille inner disc
-  const grille = new THREE.Mesh(
-    new THREE.CylinderGeometry(6.8, 6.8, 1.05, 36),
-    new THREE.MeshStandardMaterial({ color: '#47425c', roughness: 0.55, metalness: 0.25 })
+  const bowlRim = new THREE.Mesh(
+    new THREE.TorusGeometry(11.35, 0.22, 12, 48),
+    new THREE.MeshStandardMaterial({ color: '#d7d1e8', roughness: 0.42, metalness: 0.2 })
   );
-  grille.position.set(0, 16.12, 0);
-  bodySocket.add(grille);
+  bowlRim.rotation.x = Math.PI / 2;
+  bowlRim.position.set(0, 16.28, 0);
+  bodySocket.add(bowlRim);
 
-  // Center magnetic snap post
-  const snapPost = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.6, 1.8, 24), coreMat);
-  snapPost.position.set(0, 16.7, 0);
-  bodySocket.add(snapPost);
+  // Curved inner speaker/alignment ring hugging the bowl curve
+  const cradleRing = new THREE.Mesh(
+    createCurvedMagnetDishGeometry(11.92, 0.62, 0.16),
+    rimMat
+  );
+  bodySocket.add(cradleRing);
 
-  // Plug under headDome (Y ~ 8.6..10.2)
+  // Curved center magnet disc flush at the bottom of the rounded bowl
+  const cradleMagnet = new THREE.Mesh(
+    createCurvedMagnetDishGeometry(11.86, 0.36, 0.22),
+    coreMat
+  );
+  bodySocket.add(cradleMagnet);
+
+  // Smooth rounded spherical magnetic cap hugging the bottom of headDome
   const headConnector = new THREE.Group();
-  const baseRing = new THREE.Mesh(new THREE.CylinderGeometry(8.8, 8.2, 0.7, 36), rimMat);
-  baseRing.position.set(0, 9.2, 0);
-  headConnector.add(baseRing);
 
-  const innerMagnet = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 2.7, 0.85, 24), coreMat);
-  innerMagnet.position.set(0, 9.0, 0);
-  headConnector.add(innerMagnet);
+  const headCapRim = new THREE.Mesh(
+    createCurvedMagnetDishGeometry(12.06, 0.56, 0.14),
+    rimMat
+  );
+  headConnector.add(headCapRim);
+
+  const headCenterMagnet = new THREE.Mesh(
+    createCurvedMagnetDishGeometry(12.08, 0.34, 0.18),
+    coreMat
+  );
+  headConnector.add(headCenterMagnet);
 
   return { bodySocket, headConnector };
 }
 
 /**
- * Builds the underside magnet ring attached directly to the octopus body (Y ~ 0.12)
+ * Builds modular snap sockets on the body + base plug handles for the 3 rear tentacles.
  */
-export function buildOctoBodyUndersideMagnet(rimMat, coreMat) {
-  const group = new THREE.Group();
-  const ring = new THREE.Mesh(new THREE.CylinderGeometry(10.5, 10.5, 0.22, 48), rimMat);
-  ring.position.set(0, 0.20, 0);
-  group.add(ring);
+export function buildRearModuleSockets(rimMat, coreMat) {
+  const specs = {
+    left: { pos: new THREE.Vector3(-13.6, 4.4, -10.5), dir: new THREE.Vector3(-0.22, 0.96, -0.14).normalize() },
+    right: { pos: new THREE.Vector3(14.3, 4.4, -10.4), dir: new THREE.Vector3(0.22, 0.96, -0.14).normalize() },
+    neck: { pos: new THREE.Vector3(0.0, 4.4, -18.0), dir: new THREE.Vector3(0.0, 0.90, -0.44).normalize() },
+  };
 
-  const core = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.2, 0.26, 48), coreMat);
-  core.position.set(0, 0.14, 0);
-  group.add(core);
+  const sockets = {};
+  const plugs = {};
+  const handleMeshes = [];
+
+  for (const [arm, spec] of Object.entries(specs)) {
+    const q = new THREE.Quaternion().setFromUnitVectors(_upVec, spec.dir);
+
+    // Body socket ring
+    const sockGroup = new THREE.Group();
+    sockGroup.position.copy(spec.pos);
+    sockGroup.quaternion.copy(q);
+
+    const sockCup = new THREE.Mesh(
+      new THREE.CylinderGeometry(5.6, 5.9, 1.0, 28),
+      new THREE.MeshStandardMaterial({ color: '#333640', roughness: 0.7, metalness: 0.25 })
+    );
+    sockCup.userData.rearModuleHandle = { arm, isSocket: true };
+    sockGroup.add(sockCup);
+
+    const sockMag = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 1.12, 24), coreMat);
+    sockMag.userData.rearModuleHandle = { arm, isSocket: true };
+    sockGroup.add(sockMag);
+
+    const snapRingMat = new THREE.MeshBasicMaterial({
+      color: '#5eead4',
+      transparent: true,
+      opacity: 0.0,
+    });
+    const snapRing = new THREE.Mesh(new THREE.TorusGeometry(6.1, 0.35, 12, 32), snapRingMat);
+    snapRing.rotation.x = Math.PI / 2;
+    snapRing.position.y = 0.55;
+    sockGroup.add(snapRing);
+
+    handleMeshes.push(sockCup, sockMag);
+    sockets[arm] = { group: sockGroup, snapRingMat, anchor: spec.pos.clone(), dir: spec.dir.clone() };
+
+    // Module plug collar + clickable/draggable release collar
+    const plugGroup = new THREE.Group();
+    plugGroup.position.copy(spec.pos);
+    plugGroup.quaternion.copy(q);
+
+    const collarMat = new THREE.MeshStandardMaterial({
+      color: '#cfd6e4',
+      roughness: 0.38,
+      metalness: 0.48,
+    });
+    const plugRing = new THREE.Mesh(new THREE.TorusGeometry(5.35, 0.46, 12, 28), collarMat);
+    plugRing.rotation.x = Math.PI / 2;
+    plugRing.position.y = 1.65;
+    plugRing.userData.rearModuleHandle = { arm };
+    plugGroup.add(plugRing);
+
+    const plugPin = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.4, 1.8, 20), coreMat);
+    plugPin.position.y = -0.35;
+    plugPin.userData.rearModuleHandle = { arm };
+    plugGroup.add(plugPin);
+
+    // Wider invisible hit collar around the joint for effortless mouse/touch grabbing
+    const hitCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(6.6, 6.6, 4.6, 18),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitCollar.position.y = 1.4;
+    hitCollar.userData.rearModuleHandle = { arm };
+    plugGroup.add(hitCollar);
+
+    handleMeshes.push(plugRing, plugPin, hitCollar);
+    plugs[arm] = { group: plugGroup, collarMat, plugRing };
+  }
+
+  return { sockets, plugs, handleMeshes };
+}
+
+function createMagSafeArray(group, ySurface, puckRadius = 2.4, ringRadius = 8.4, includeGuideBar = true) {
+  const puckMat = new THREE.MeshStandardMaterial({
+    color: '#2d313a',
+    roughness: 0.36,
+    metalness: 0.65,
+  });
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: '#6e7787',
+    roughness: 0.3,
+    metalness: 0.78,
+  });
+
+  // Outer MagSafe ring
+  const outerRing = new THREE.Mesh(new THREE.RingGeometry(11.0, 12.2, 48), rimMat);
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.y = ySurface + 0.02;
+  group.add(outerRing);
+
+  // 4 MagSafe circular magnet pucks
+  for (let i = 0; i < 4; i++) {
+    const ang = (i * Math.PI) / 2 + Math.PI / 4;
+    const cx = Math.cos(ang) * ringRadius;
+    const cz = Math.sin(ang) * ringRadius;
+
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(puckRadius + 0.35, puckRadius + 0.35, 0.14, 28), rimMat);
+    rim.position.set(cx, ySurface, cz);
+    group.add(rim);
+
+    const puck = new THREE.Mesh(new THREE.CylinderGeometry(puckRadius, puckRadius, 0.18, 28), puckMat);
+    puck.position.set(cx, ySurface + 0.02, cz);
+    group.add(puck);
+  }
+
+  if (includeGuideBar) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 3.2), rimMat);
+    bar.position.set(0, ySurface + 0.02, 13.6);
+    group.add(bar);
+  }
+}
+
+/**
+ * Builds the underside matte-black plate + 4 MagSafe circular magnets on the octopus body.
+ */
+export function buildOctoBodyUndersideMagnet() {
+  const group = new THREE.Group();
+  const basePlate = new THREE.Mesh(
+    new THREE.CylinderGeometry(12.8, 12.8, 0.24, 48),
+    new THREE.MeshStandardMaterial({ color: '#1b1d22', roughness: 0.88, metalness: 0.08 })
+  );
+  basePlate.position.set(0, 0.18, 0);
+  group.add(basePlate);
+
+  // Underside MagSafe array faces downward (-Y)
+  const arrayGroup = new THREE.Group();
+  arrayGroup.rotation.x = Math.PI;
+  arrayGroup.position.y = 0.08;
+  createMagSafeArray(arrayGroup, 0.04, 2.25, 7.6, false);
+  group.add(arrayGroup);
   return group;
 }
 
 /**
- * Builds the separate, detachable Magnetic Base Plate Dock (`자석 바닥판`)
+ * Builds a Matte-Black Flat Magnetic Dock Plate with 4 MagSafe-style circular magnets.
  */
-export function buildDetachableMagneticDock(rimMat, coreMat) {
+export function buildDetachableMagneticDock() {
   const group = new THREE.Group();
 
-  // Outer soft silicone base dock pad
-  const pad = new THREE.Mesh(
-    new THREE.CylinderGeometry(16.0, 16.8, 1.15, 56),
-    new THREE.MeshPhysicalMaterial({
-      color: '#ede8f5',
-      roughness: 0.55,
-      clearcoat: 0.08,
-    })
-  );
-  pad.position.set(0, -0.58, 0);
+  const matteBlackMat = new THREE.MeshStandardMaterial({
+    color: '#181a1f',
+    roughness: 0.90,
+    metalness: 0.06,
+  });
+
+  // Flat matte-black circular baseplate
+  const pad = new THREE.Mesh(new THREE.CylinderGeometry(17.8, 18.2, 0.68, 60), matteBlackMat);
+  pad.position.set(0, -0.34, 0);
   pad.receiveShadow = true;
   pad.castShadow = true;
   group.add(pad);
 
-  // Brushed neodymium magnetic ring on top of dock
-  const magRing = new THREE.Mesh(new THREE.CylinderGeometry(11.4, 11.4, 0.28, 48), rimMat);
-  magRing.position.set(0, 0.04, 0);
-  magRing.receiveShadow = true;
-  group.add(magRing);
-
-  const magCore = new THREE.Mesh(new THREE.CylinderGeometry(7.6, 7.6, 0.32, 48), coreMat);
-  magCore.position.set(0, 0.06, 0);
-  group.add(magCore);
-
-  // Subtle magnet guide torus
-  const guide = new THREE.Mesh(
-    new THREE.TorusGeometry(9.6, 0.22, 12, 48),
-    new THREE.MeshBasicMaterial({ color: '#8b68e8', transparent: true, opacity: 0.5 })
+  // Subtle chamfer ring
+  const edgeRing = new THREE.Mesh(
+    new THREE.TorusGeometry(17.8, 0.16, 10, 60),
+    new THREE.MeshStandardMaterial({ color: '#2c303a', roughness: 0.75, metalness: 0.2 })
   );
-  guide.rotation.x = Math.PI / 2;
-  guide.position.set(0, 0.18, 0);
-  group.add(guide);
+  edgeRing.rotation.x = Math.PI / 2;
+  edgeRing.position.y = -0.02;
+  group.add(edgeRing);
+
+  createMagSafeArray(group, 0.04, 2.4, 8.2, true);
+
+  // Dynamic snap ring highlighted when approaching snap zone
+  const snapGuideMat = new THREE.MeshBasicMaterial({
+    color: '#5eead4',
+    transparent: true,
+    opacity: 0.22,
+  });
+  const snapGuide = new THREE.Mesh(new THREE.TorusGeometry(14.5, 0.24, 12, 56), snapGuideMat);
+  snapGuide.rotation.x = Math.PI / 2;
+  snapGuide.position.y = 0.08;
+  group.add(snapGuide);
+  group.userData.snapGuideMat = snapGuideMat;
 
   return group;
 }
@@ -292,13 +467,13 @@ export function buildDetachableMagneticDock(rimMat, coreMat) {
 export function buildDeskProps() {
   const root = new THREE.Group();
 
-  // 1. Crayons & Colored Pencils bundle
+  // 1. Crayons & Colored Pencils bundle (aligned for upward spiral coils)
   const crayonsGroup = new THREE.Group();
   const crayonSpecs = [
-    { pos: [-16.0, 38, -5.5], rot: [0.22, 0.1, -0.32], color: '#ff8da1', len: 28, r: 1.45 },
-    { pos: [-13.6, 37, -3.8], rot: [0.15, -0.2, -0.20], color: '#ffd166', len: 26, r: 1.35 },
-    { pos: [16.0, 38, -5.5], rot: [0.22, -0.1, 0.32], color: '#7bdff2', len: 28, r: 1.45 },
-    { pos: [13.6, 37, -3.8], rot: [0.15, 0.2, 0.20], color: '#a8e6cf', len: 26, r: 1.35 },
+    { pos: [-19.5, 42, -5.0], rot: [0.16, 0.1, -0.18], color: '#ff8da1', len: 28, r: 1.45 },
+    { pos: [-17.2, 41, -3.2], rot: [0.12, -0.15, -0.12], color: '#ffd166', len: 26, r: 1.35 },
+    { pos: [19.5, 42, -5.0], rot: [0.16, -0.1, 0.18], color: '#7bdff2', len: 28, r: 1.45 },
+    { pos: [17.2, 41, -3.2], rot: [0.12, 0.15, 0.12], color: '#a8e6cf', len: 26, r: 1.35 },
   ];
 
   crayonSpecs.forEach((c) => {
@@ -403,22 +578,32 @@ export function buildDeskProps() {
   noteGroup.add(cardMesh);
   root.add(noteGroup);
 
-  // 4. Magnetic Steel Wall Plate
+  // 4. Magnetic Steel Wall Board + Wall MagSafe Target Plate at z = -44
   const wallGroup = new THREE.Group();
+  wallGroup.position.set(0, 0, -44);
+
   const boardMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(124, 104, 2.4),
-    new THREE.MeshStandardMaterial({ color: '#f2f4f8', roughness: 0.45, metalness: 0.25 })
+    new THREE.BoxGeometry(132, 98, 2.2),
+    new THREE.MeshStandardMaterial({ color: '#eef1f6', roughness: 0.45, metalness: 0.22 })
   );
-  boardMesh.position.set(0, 50, -2.0);
+  boardMesh.position.set(0, 48, -1.2);
   boardMesh.receiveShadow = true;
   wallGroup.add(boardMesh);
 
   const boardFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(128, 108, 1.6),
-    new THREE.MeshStandardMaterial({ color: '#e5d4c0', roughness: 0.6 })
+    new THREE.BoxGeometry(136, 102, 1.5),
+    new THREE.MeshStandardMaterial({ color: '#e2d1be', roughness: 0.62 })
   );
-  boardFrame.position.set(0, 50, -2.9);
+  boardFrame.position.set(0, 48, -2.1);
   wallGroup.add(boardFrame);
+
+  // Matte-black MagSafe target plate on wall (centered at y = 42)
+  const wallMagnetPad = buildDetachableMagneticDock();
+  wallMagnetPad.rotation.x = Math.PI / 2;
+  wallMagnetPad.position.set(0, 42, 0.25);
+  wallGroup.add(wallMagnetPad);
+  wallGroup.userData.wallSnapGuideMat = wallMagnetPad.userData.snapGuideMat;
+
   root.add(wallGroup);
 
   return {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   RotateCw,
   RotateCcw,
@@ -11,18 +11,20 @@ import {
   Magnet,
   Palette,
   ShieldCheck,
-  Music,
   Eye,
   Compass,
   Layers,
   Power,
-  CheckCircle2,
   ArrowDown,
+  ArrowRight,
   Trash2,
   Move3d,
+  ChevronDown,
+  Hand,
+  MousePointerClick,
 } from 'lucide-react';
 import OctoViewport from './components/OctoViewport.jsx';
-import { EXAMPLE_ITEMS } from './three/attachedItems.js';
+import { EXAMPLE_ITEMS, getPropSpec } from './three/attachedItems.js';
 import {
   COLOR_THEMES,
   DEFAULT_POSE,
@@ -42,13 +44,20 @@ export default function App() {
   const [gumballEnabled, setGumballEnabled] = useState(true);
   const [selection, setSelection] = useState({ kind: 'arm', arm: 'right', t: 0.90 });
 
-  // Attached items stuck directly onto suction pads
+  const viewportRef = useRef(null);
+  const justDraggedTrayRef = useRef(false);
+  const [draggingTrayItem, setDraggingTrayItem] = useState(null);
+  const [showcaseRenders, setShowcaseRenders] = useState({});
+  const [showAdvancedControls, setShowAdvancedControls] = useState(false);
+
+  // Attached items stuck directly onto suction pads (padIndex: 0..2)
   const [attachedItems, setAttachedItems] = useState([
-    { uid: 'init-crayon', type: 'crayon', side: 'right', padIndex: 2, rot: [0, 0, 0], offset: [0, 0, 0], variant: 0 },
+    { uid: 'init-crayon', type: 'crayon', side: 'right', padIndex: 1, rot: [0, 0, 0], offset: [0, 0, 0], variant: 0 },
   ]);
   const [armedItemType, setArmedItemType] = useState('crayon');
 
   const [headAssembled, setHeadAssembled] = useState(true);
+  const [rearDetached, setRearDetached] = useState({ left: false, right: false, neck: false });
   const [magnetDetached, setMagnetDetached] = useState(false);
   const [baseOffset, setBaseOffset] = useState({ x: 0, z: 0 });
   const [cameraCommand, setCameraCommand] = useState(null);
@@ -60,12 +69,42 @@ export default function App() {
   const [btVolume, setBtVolume] = useState(0.55);
 
   const theme = COLOR_THEMES[themeId];
+  const currentLamp = LAMP_LEVELS[lampLevel] || LAMP_LEVELS[2];
 
   useEffect(() => {
     return () => {
       bluetoothAudio.stop();
     };
   }, []);
+
+  // Subtle fade-in + slide-up scroll reveal (simplified/instant on reduced motion or small mobile)
+  useEffect(() => {
+    const els = document.querySelectorAll('.reveal-section');
+    if (!els.length) return;
+    const isReduced =
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches || window.innerWidth <= 640;
+    if (isReduced || typeof IntersectionObserver === 'undefined') {
+      els.forEach((el) => el.classList.add('is-visible'));
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible');
+            io.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.1 }
+    );
+    els.forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, []);
+
+  const scrollToSection = (id) => {
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+  };
 
   const handleSelectPreset = (preset) => {
     setActivePresetId(preset.id);
@@ -78,21 +117,58 @@ export default function App() {
     }
   };
 
+  const handleJumpToExperience = (presetIndex = null, view = 'front', options = {}) => {
+    if (presetIndex !== null && POSE_PRESETS[presetIndex]) {
+      handleSelectPreset(POSE_PRESETS[presetIndex]);
+    }
+    if (typeof options.headAssembled === 'boolean') {
+      setHeadAssembled(options.headAssembled);
+    }
+    if (typeof options.magnetDetached === 'boolean') {
+      setMagnetDetached(options.magnetDetached);
+    }
+    if (view) {
+      setCameraCommand({ view, ts: Date.now() });
+    }
+    scrollToSection('experience');
+  };
+
   const handleCustomPoseChange = (nextPose) => {
     setActivePresetId('custom');
     setPose(nextPose);
   };
 
-  // Click an item chip -> attach onto suction pad & select it!
+  const coilArmAroundProp = (targetSide, itemType) => {
+    const spec = getPropSpec(itemType);
+    const sign = targetSide === 'left' ? -1 : 1;
+    setActivePresetId('custom');
+    setPose((prev) => {
+      if (targetSide === 'neck') {
+        return {
+          ...prev,
+          neck: { bendX: 28, bendZ: 0, curl: 48, twist: 0 },
+        };
+      }
+      return {
+        ...prev,
+        [targetSide]: {
+          bendX: 24,
+          bendZ: -10 * sign,
+          curl: spec.recommendedCurl || 260,
+          twist: -20 * sign,
+        },
+      };
+    });
+  };
+
   const handleQuickAddItem = (itemSpec) => {
     setArmedItemType(itemSpec.id);
     setActiveProp(null);
-    // Find an unoccupied pad on the preferred side, or replace/stack nicely
     const preferredSide = itemSpec.defaultPad.side;
     const usedPads = new Set(
       attachedItems.filter((it) => it.side === preferredSide).map((it) => it.padIndex)
     );
-    const padPriority = [itemSpec.defaultPad.padIndex, 2, 3, 1, 4, 0];
+    const padPriority = [itemSpec.defaultPad.padIndex, 1, 2, 0];
     let chosenSide = preferredSide;
     let chosenPad = padPriority.find((p) => !usedPads.has(p));
     if (chosenPad === undefined) {
@@ -116,14 +192,14 @@ export default function App() {
       variant: attachedItems.length,
     };
     setAttachedItems((prev) => [...prev, nextItem]);
+    coilArmAroundProp(chosenSide, itemSpec.id);
     setSelection({ kind: 'item', uid });
   };
 
-  // Clicking directly on a suction pad in 3D attaches the armed item right there!
-  const handleAttachToPad = (side, padIndex) => {
-    const type = armedItemType || 'crayon';
+  const handleAttachToPad = (side, padIndex, overrideType = null, wrapAround = true) => {
+    const type = overrideType || armedItemType || 'crayon';
     const existing = attachedItems.find((it) => it.side === side && it.padIndex === padIndex);
-    if (existing) {
+    if (existing && !overrideType) {
       setSelection({ kind: 'item', uid: existing.uid });
       return;
     }
@@ -137,8 +213,58 @@ export default function App() {
       offset: [0, 0, 0],
       variant: attachedItems.length,
     };
-    setAttachedItems((prev) => [...prev, nextItem]);
+    setAttachedItems((prev) => [
+      ...prev.filter((it) => !(it.side === side && it.padIndex === padIndex)),
+      nextItem,
+    ]);
+    if (wrapAround) {
+      coilArmAroundProp(side, type);
+    }
     setSelection({ kind: 'item', uid });
+  };
+
+  const handleSetRearDetached = (arm, detached) => {
+    setRearDetached((prev) => ({ ...prev, [arm]: detached }));
+  };
+
+  const handleSetWallMount = (wallMount) => {
+    setPose((prev) => ({ ...prev, wallMount }));
+  };
+
+  const handleTrayItemPointerDown = (itemSpec, e) => {
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragged = false;
+
+    const onMove = (ev) => {
+      if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 8) {
+        dragged = true;
+      }
+      if (dragged) {
+        setDraggingTrayItem({ item: itemSpec, x: ev.clientX, y: ev.clientY });
+      }
+    };
+
+    const onUp = (ev) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (dragged) {
+        justDraggedTrayRef.current = true;
+        setTimeout(() => {
+          justDraggedTrayRef.current = false;
+        }, 80);
+        setDraggingTrayItem(null);
+        setArmedItemType(itemSpec.id);
+        setActiveProp(null);
+        const dropped = viewportRef.current?.dropItemAtClientPos(itemSpec.id, ev.clientX, ev.clientY);
+        if (!dropped) {
+          handleQuickAddItem(itemSpec);
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   const handleUpdateAttachedItem = (uid, patch) => {
@@ -215,6 +341,7 @@ export default function App() {
   const handleResetAll = () => {
     handleSelectPreset(POSE_PRESETS[0]);
     setHeadAssembled(true);
+    setRearDetached({ left: false, right: false, neck: false });
     setMagnetDetached(false);
     setBaseOffset({ x: 0, z: 0 });
     setSelection({ kind: 'arm', arm: 'right', t: 0.90 });
@@ -236,6 +363,76 @@ export default function App() {
       ? `흡착패드 소품 (${EXAMPLE_ITEMS.find((e) => e.id === attachedItems.find((a) => a.uid === selection.uid)?.type)?.label || '소품'})`
       : '선택 없음';
 
+  const featureCards = [
+    {
+      num: '01',
+      title: '유연한 나선형 촉수',
+      desc: '일정 굵기 실리콘 심지 구조로 위쪽으로 상승하며 꼬여 색연필과 문구를 감싸 보관합니다.',
+      image: showcaseRenders.featSpiral,
+      alt: 'KKO·OCTO 나선형으로 감긴 실리콘 촉수 3D 렌더링',
+      actionLabel: '나선형 감기 체험',
+      onAction: () => handleJumpToExperience(1, 'front'),
+    },
+    {
+      num: '02',
+      title: '흡착패드 수납',
+      desc: '각 촉수마다 3개씩 배치된 흡착패드가 소품을 미끄럼 없이 잡아주며 촉수로 한 번 더 감쌉니다.',
+      image: showcaseRenders.featSuction,
+      alt: '촉수 3구 흡착패드와 크레파스 부착 확대 3D 렌더링',
+      actionLabel: '흡착패드 확대 보기',
+      onAction: () => handleJumpToExperience(0, 'closeup_tentacle'),
+    },
+    {
+      num: '03',
+      title: '모듈형 머리 구조',
+      desc: '둥근 구형 자석 크래들로 머리와 뒤쪽 촉수 3개가 부드럽게 분리되고 정확한 위치에 스냅 결합됩니다.',
+      image: showcaseRenders.featHead,
+      alt: '둥근 구형 자석으로 분리된 문어 머리 모듈 3D 렌더링',
+      actionLabel: '머리 분리·조립 보기',
+      onAction: () => handleJumpToExperience(0, 'head_assembly', { headAssembled: false }),
+    },
+    {
+      num: '04',
+      title: '탈부착 자석 바닥판',
+      desc: '4개의 원형 맥세이프형 자석이 내장된 무광 블랙 바닥판으로 책상과 철제 벽면 어디든 스냅 고정됩니다.',
+      image: showcaseRenders.featMagnet,
+      alt: '검은색 무광 맥세이프 4자석 바닥판과 본체 하단 3D 렌더링',
+      actionLabel: '자석 바닥 보기',
+      onAction: () => handleJumpToExperience(0, 'under_magnet', { magnetDetached: true }),
+    },
+  ];
+
+  const lifestyleCards = [
+    {
+      tag: 'ROUTINE 01 · 문구 정리',
+      title: '색연필과 크레파스 걸어두기',
+      desc: '필통 바닥에 쌓이는 먼지 없이, 촉수에 돌돌 감아 한눈에 꺼내 씁니다.',
+      image: showcaseRenders.featSpiral,
+      onAction: () => handleJumpToExperience(1, 'front'),
+    },
+    {
+      tag: 'ROUTINE 02 · 잠자리 준비',
+      title: '안경 및 머리끈 거치',
+      desc: '잠들기 전 아이의 안경과 머리끈을 촉수에 걸어두는 습관을 만듭니다.',
+      image: showcaseRenders.lifeGlasses,
+      onAction: () => handleJumpToExperience(2, 'front'),
+    },
+    {
+      tag: 'ROUTINE 03 · 소품 수납',
+      title: '안전가위 등 작은 소품 부착',
+      desc: '촉수의 3구 흡착패드에 가위·그림카드 등을 착 붙여 잃어버리지 않습니다.',
+      image: showcaseRenders.featSuction,
+      onAction: () => handleJumpToExperience(0, 'closeup_tentacle'),
+    },
+    {
+      tag: 'ROUTINE 04 · 공간 확장',
+      title: '자석 바닥판으로 벽면까지 활용',
+      desc: '책상 위는 물론 철제 보드나 벽면 자석 패드로 자유롭게 옮겨 붙입니다.',
+      image: showcaseRenders.lifeWall,
+      onAction: () => handleJumpToExperience(4, 'side'),
+    },
+  ];
+
   return (
     <div
       className="app-shell"
@@ -245,53 +442,165 @@ export default function App() {
         '--bg-bottom': theme.bgBottom,
       }}
     >
-      {/* Top Header */}
+      {/* Sticky Top Header */}
       <header className="top-nav">
         <div className="nav-inner">
-          <div className="brand-lockup">
+          <a href="#hero" className="brand-lockup">
             <span className="brand-logo">KKO·OCTO</span>
             <span className="brand-kr">꼬옥토</span>
             <span className="brand-sub">5–7세 키즈 실리콘 데스크 스탠드</span>
-          </div>
+          </a>
           <nav className="nav-links">
-            <a href="#studio">3D 검볼 체험관</a>
-            <a href="#features">핵심 구조</a>
-            <a href="#bluetooth">사운드·조명</a>
-            <a href="#specs">스펙</a>
+            <a href="#hero">제품 소개</a>
+            <a href="#experience">3D 체험</a>
+            <a href="#features">핵심 기능</a>
+            <a href="#lifestyle">사용 장면</a>
+            <a href="#light-sound">조명·사운드</a>
+            <a href="#specs">구조·스펙</a>
           </nav>
           <button
             className="nav-cta"
-            onClick={() => {
-              handleSelectPreset(POSE_PRESETS[1]);
-              document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
-            }}
+            onClick={() => scrollToSection('experience')}
           >
             <Sparkles size={15} />
-            나선형 꼬기 체험
+            3D 체험하기
           </button>
         </div>
       </header>
 
-      {/* Hero + Interactive 3D Gumball Studio */}
-      <section id="studio" className="studio-section">
-        <div className="studio-header">
-          <div className="hero-badge-row">
-            <span className="pill-badge">KKO·OCTO (꼬옥토)</span>
-            <span className="pill-badge pill-soft">5~7세 책상 꾸미기 · 컵 대신 꼬아서 보관</span>
+      {/* SECTION 01. HERO — 제품 첫인상 */}
+      <section id="hero" className="hero-section">
+        <div className="hero-grid">
+          <div className="hero-copy">
+            <div className="hero-badge-row">
+              <span className="pill-badge">KKO·OCTO (꼬옥토)</span>
+              <span className="pill-badge pill-soft">5~7세 키즈 실리콘 다용도 데스크 스탠드</span>
+            </div>
+            <h1>
+              구부리고, 붙이고, 정리하는{' '}
+              <span className="accent-text">나만의 작은 문어</span>
+            </h1>
+            <p className="hero-lead">
+              아이의 작은 책상 위에 펼쳐지는 무한한 상상력. 유연한 촉수와 자석 바닥판으로
+              나만의 정리 공간을 만들어 보세요.
+            </p>
+
+            <ul className="hero-summary-list">
+              <li>
+                <span className="summary-dot" />
+                <div>
+                  <strong>나선형 실리콘 촉수</strong>
+                  <span>컵 대신 위쪽으로 돌돌 감아 문구를 안전하게 보관</span>
+                </div>
+              </li>
+              <li>
+                <span className="summary-dot pink" />
+                <div>
+                  <strong>촉수별 3구 흡착패드</strong>
+                  <span>크레파스·안경·안전가위를 미끄럼 없이 밀착 고정</span>
+                </div>
+              </li>
+              <li>
+                <span className="summary-dot blue" />
+                <div>
+                  <strong>무광 자석 바닥판 · 3단계 조명</strong>
+                  <span>책상과 벽면을 오가는 스냅 고정 &amp; 블루투스 사운드</span>
+                </div>
+              </li>
+            </ul>
+
+            <div className="hero-actions">
+              <button
+                className="btn-primary hero-cta-btn"
+                onClick={() => scrollToSection('experience')}
+              >
+                <Move3d size={17} />
+                3D 체험하기
+              </button>
+              <button
+                className="btn-ghost"
+                onClick={() => scrollToSection('features')}
+              >
+                핵심 구조 살펴보기
+                <ArrowRight size={15} />
+              </button>
+            </div>
           </div>
-          <h1>
-            클릭하고 <span className="accent-text">검볼</span>로 꺾고, <span className="accent-text">흡착패드</span>에 붙이는 문어 스탠드
-          </h1>
+
+          <div className="hero-visual-card">
+            <div className="hero-visual-stage">
+              {showcaseRenders.hero ? (
+                <img
+                  src={showcaseRenders.hero}
+                  alt="KKO·OCTO 실리콘 문어 다용도 스탠드 메인 3D 렌더링"
+                  className="hero-render-img"
+                />
+              ) : (
+                <div className="render-placeholder">
+                  <div className="spinner" />
+                  <span>3D 제품 이미지 준비 중...</span>
+                </div>
+              )}
+              <div className="hero-floating-tag">
+                <span className="dot" style={{ background: theme.body }} />
+                <strong>{theme.krName}</strong>
+                <small>220 × 150 × 180 mm</small>
+              </div>
+            </div>
+
+            <div className="hero-theme-bar">
+              <span>투톤 컬러 미리보기</span>
+              <div className="hero-theme-pills">
+                {Object.values(COLOR_THEMES).map((c) => (
+                  <button
+                    key={c.id}
+                    className={`hero-theme-pill ${themeId === c.id ? 'active' : ''}`}
+                    onClick={() => setThemeId(c.id)}
+                  >
+                    <i style={{ background: c.body }} />
+                    <i style={{ background: c.legs }} />
+                    <span>{c.krName}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="scroll-cue">
+          <a href="#experience">
+            <span>아래 3D 체험관에서 촉수·자석·조명을 직접 조작해 보세요</span>
+            <ArrowDown size={15} />
+          </a>
+        </div>
+      </section>
+
+      {/* SECTION 02. INTERACTIVE EXPERIENCE — 직접 체험하기 */}
+      <section id="experience" className="studio-section reveal-section">
+        <div className="studio-header">
+          <span className="eyebrow">02 · INTERACTIVE 3D STUDIO</span>
+          <h2>
+            직접 만지고 <span className="accent-text">구부리고 붙이는</span> 3D 체험관
+          </h2>
           <p className="studio-lead">
-            촉수·머리·자석 바닥을 클릭하면 <strong>라이노 스타일 3D 검볼</strong>이 나타납니다.
-            오른쪽 소품을 누르거나 촉수 흡착패드를 직접 클릭해 물건을 붙이고, 파란 호를 돌려 나선형으로 감아보세요.
+            촉수를 직접 드래그해 구부리고, 왼쪽 소품을 촉수로 끌어다 놓아 나선형 감기를 체험해 보세요.
+            본체를 드래그하면 자석 바닥판·벽면 스냅이 작동합니다.
           </p>
+
+          <div className="interaction-hints">
+            <span><Hand size={13} /> 촉수 드래그: 자유 꺾기</span>
+            <span><MousePointerClick size={13} /> 소품 드래그/클릭: 흡착패드 부착·감기</span>
+            <span><Magnet size={13} /> 본체 드래그: 책상·벽 자석 스냅</span>
+            <span><Layers size={13} /> 머리·뒤촉수 클릭/드래그: 분리·스냅 결합</span>
+            <span><Sun size={13} /> 조명 촉수 빨판: 3단 밝기</span>
+          </div>
         </div>
 
         <div className="studio-grid">
           {/* Main 3D Viewport */}
           <div className="viewport-card">
             <OctoViewport
+              ref={viewportRef}
               themeId={themeId}
               pose={pose}
               onPoseChange={handleCustomPoseChange}
@@ -310,12 +619,16 @@ export default function App() {
               btPlaying={btPlaying}
               headAssembled={headAssembled}
               onSetHeadAssembled={setHeadAssembled}
+              rearDetached={rearDetached}
+              onSetRearDetached={handleSetRearDetached}
               magnetDetached={magnetDetached}
               onSetMagnetDetached={setMagnetDetached}
               baseOffset={baseOffset}
               onBaseOffsetChange={setBaseOffset}
+              onSetWallMount={handleSetWallMount}
               onPressPowerButton={handleToggleBtPower}
               onPressLightButton={() => setLampLevel((prev) => (prev + 1) % 4)}
+              onRendersReady={setShowcaseRenders}
             />
 
             {/* Top-left info + Gumball legend */}
@@ -351,15 +664,19 @@ export default function App() {
               </button>
             </div>
 
-            {/* Left floating tray: Snap Example Items onto Suction Pads */}
+            {/* Left floating tray: Drag or Click Example Items onto Suction Pads */}
             <div className="vp-item-tray">
-              <div className="tray-title">흡착패드에 소품 붙이기</div>
+              <div className="tray-title">소품 드래그/부착</div>
               {EXAMPLE_ITEMS.map((item) => (
                 <button
                   key={item.id}
                   className={`tray-item-btn ${armedItemType === item.id ? 'armed' : ''}`}
-                  onClick={() => handleQuickAddItem(item)}
-                  title={`클릭 시 흡착패드에 ${item.label} 즉시 부착 (또는 원하는 흡착패드를 3D에서 직접 클릭)`}
+                  onPointerDown={(e) => handleTrayItemPointerDown(item, e)}
+                  onClick={() => {
+                    if (justDraggedTrayRef.current) return;
+                    handleQuickAddItem(item);
+                  }}
+                  title={`촉수로 드래그하거나 클릭해 ${item.label} 부착 + 나선형 감기`}
                 >
                   <span className="tray-emoji">{item.emoji}</span>
                   <span className="tray-label">{item.label}</span>
@@ -378,9 +695,8 @@ export default function App() {
               )}
             </div>
 
-            {/* Bottom contextual bar (No hunting across tabs!) */}
+            {/* Bottom contextual bar */}
             <div className="vp-bottom-bar">
-              {/* Quick Contextual Actions for selected Gumball target */}
               <div className="contextual-bar">
                 <div className="part-pills">
                   {[
@@ -409,6 +725,16 @@ export default function App() {
                   {(selection?.kind === 'arm' || selection?.kind === 'item') && (
                     <button className="ctx-act-btn primary" onClick={handleWrapSelectedArm}>
                       🌀 촉수로 감싸기
+                    </button>
+                  )}
+                  {selection?.kind === 'arm' && (
+                    <button
+                      className={`ctx-act-btn ${rearDetached[selection.arm] ? 'on' : ''}`}
+                      onClick={() =>
+                        handleSetRearDetached(selection.arm, !rearDetached[selection.arm])
+                      }
+                    >
+                      <Layers size={12} /> {rearDetached[selection.arm] ? '촉수 스냅 조립' : '촉수 분리'}
                     </button>
                   )}
                   {selection?.kind === 'item' && (
@@ -457,6 +783,12 @@ export default function App() {
                 >
                   <Magnet size={12} /> 자석 바닥 보기
                 </button>
+                <button
+                  className="cam-pill"
+                  onClick={() => setCameraCommand({ view: 'rear_modules', ts: Date.now() })}
+                >
+                  <Layers size={12} /> 뒤쪽 촉수 모듈
+                </button>
                 <button className="cam-pill" onClick={handleResetAll}>
                   <RotateCcw size={12} /> 초기화
                 </button>
@@ -464,7 +796,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Slim Unified Right Inspector (No tab hunting!) */}
+          {/* Grouped Inspector Panel with Collapsible Low-Frequency Settings */}
           <aside className="control-panel">
             {/* 1. Color Lineup */}
             <div className="panel-card">
@@ -516,11 +848,11 @@ export default function App() {
               </div>
             </div>
 
-            {/* 3. Direct Suction-Pad Buttons + Lamp + Bluetooth */}
+            {/* 3. Light & Power Controls + Collapsible Advanced Controls */}
             <div className="panel-card">
               <div className="panel-title">
-                <Bluetooth size={16} />
-                <span>전면 빨판 버튼 · 조명 · 음악</span>
+                <Sun size={16} />
+                <span>빨판 버튼 · 조명 밝기</span>
               </div>
 
               <div className="button-guide-grid">
@@ -530,7 +862,7 @@ export default function App() {
                 >
                   <Power size={15} />
                   <span>
-                    <strong>왼쪽 빨판 · 전원/BT</strong>
+                    <strong>본체 빨판 · 전원/BT</strong>
                     <small>{btConnected ? '전원 ON' : '전원 OFF'}</small>
                   </span>
                 </button>
@@ -540,8 +872,8 @@ export default function App() {
                 >
                   <Sun size={15} />
                   <span>
-                    <strong>오른쪽 빨판 · 조명</strong>
-                    <small>{LAMP_LEVELS[lampLevel].label}</small>
+                    <strong>조명 촉수 빨판 · 조명</strong>
+                    <small>{currentLamp.label}</small>
                   </span>
                 </button>
               </div>
@@ -559,24 +891,233 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="bt-compact-box">
-                <div className="track-pills">
-                  {BLUETOOTH_TRACKS.map((tr) => (
+              {/* Collapsible low-frequency detailed settings */}
+              <div className="collapsible-group">
+                <button
+                  className="collapsible-trigger"
+                  onClick={() => setShowAdvancedControls((v) => !v)}
+                  aria-expanded={showAdvancedControls}
+                >
+                  <span>세부 설정 (블루투스 트랙 · 모듈 탈착)</span>
+                  <ChevronDown
+                    size={15}
+                    className={showAdvancedControls ? 'rot-180' : ''}
+                  />
+                </button>
+
+                {showAdvancedControls && (
+                  <div className="collapsible-body">
+                    <div className="bt-compact-box">
+                      <div className="track-pills">
+                        {BLUETOOTH_TRACKS.map((tr) => (
+                          <button
+                            key={tr.id}
+                            className={`track-pill ${btTrackId === tr.id ? 'active' : ''}`}
+                            onClick={() => handleSelectTrack(tr.id)}
+                          >
+                            {tr.emoji} {tr.title}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="bt-player-bar">
+                        <button className="play-btn" onClick={handleTogglePlay}>
+                          {btPlaying ? <Pause size={15} /> : <Play size={15} />}
+                          <span>{btPlaying ? '일시정지' : '블루투스 재생'}</span>
+                        </button>
+                        <div className="vol-control">
+                          <Volume2 size={15} />
+                          <input
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.05"
+                            value={btVolume}
+                            onChange={(e) => handleVolumeChange(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="module-quick-grid">
+                      {[
+                        { arm: 'left', label: '왼쪽 촉수 모듈' },
+                        { arm: 'right', label: '오른쪽 촉수 모듈' },
+                        { arm: 'neck', label: '조명 촉수 모듈' },
+                      ].map((m) => (
+                        <button
+                          key={m.arm}
+                          className={`module-chip-btn ${rearDetached[m.arm] ? 'detached' : ''}`}
+                          onClick={() => handleSetRearDetached(m.arm, !rearDetached[m.arm])}
+                        >
+                          <span>{m.label}</span>
+                          <small>{rearDetached[m.arm] ? '분리됨' : '결합'}</small>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      {/* SECTION 03. KEY FEATURES — 핵심 기능 소개 */}
+      <section id="features" className="story-section reveal-section">
+        <div className="section-inner">
+          <div className="section-heading">
+            <span className="eyebrow">03 · KEY FEATURES</span>
+            <h2>아이의 책상을 바꾸는 4가지 핵심 설계</h2>
+            <p>
+              실제 Rhino 3D 구조 모델 그대로, 뭉특한 실리콘 촉수부터 둥근 구형 자석 머리와
+              무광 맥세이프 자석 바닥판까지 아이가 안전하게 만지고 조립할 수 있도록 설계했습니다.
+            </p>
+          </div>
+
+          <div className="feature-cards-4">
+            {featureCards.map((card) => (
+              <article key={card.num} className="f-card">
+                <div className="f-card-media">
+                  {card.image ? (
+                    <img src={card.image} alt={card.alt} />
+                  ) : (
+                    <div className="f-media-fallback">{card.num}</div>
+                  )}
+                  <span className="f-num-badge">{card.num}</span>
+                </div>
+                <div className="f-card-body">
+                  <h3>{card.title}</h3>
+                  <p>{card.desc}</p>
+                  <button className="card-link-btn" onClick={card.onAction}>
+                    {card.actionLabel}
+                    <ArrowRight size={13} />
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* SECTION 04. DAILY LIFESTYLE — 실제 사용 장면 */}
+      <section id="lifestyle" className="lifestyle-section reveal-section">
+        <div className="section-inner">
+          <div className="section-heading">
+            <span className="eyebrow">04 · DAILY LIFESTYLE</span>
+            <h2>놀이와 스스로 정리 습관이 만나는 일상 장면</h2>
+            <p>
+              단순한 장난감이 아니라, 매일 쓰는 문구·안경·소품을 아이 스스로 즐겁게 제자리에 두도록 돕습니다.
+            </p>
+          </div>
+
+          <div className="lifestyle-grid">
+            {lifestyleCards.map((scene) => (
+              <article
+                key={scene.tag}
+                className="lifestyle-card"
+                onClick={scene.onAction}
+              >
+                <div className="lifestyle-media">
+                  {scene.image ? (
+                    <img src={scene.image} alt={scene.title} />
+                  ) : (
+                    <div className="f-media-fallback">{scene.tag}</div>
+                  )}
+                </div>
+                <div className="lifestyle-body">
+                  <span className="mini-tag">{scene.tag}</span>
+                  <h3>{scene.title}</h3>
+                  <p>{scene.desc}</p>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* SECTION 05. LIGHT & SOUND — 조명과 음악 */}
+      <section id="light-sound" className="bt-section reveal-section">
+        <div className="section-inner">
+          <div className="bt-banner">
+            <div className="bt-visual-col">
+              <div
+                className={`lamp-showcase-frame level-${lampLevel} ${btPlaying ? 'playing' : ''}`}
+              >
+                {showcaseRenders.lampDark ? (
+                  <img
+                    src={showcaseRenders.lampDark}
+                    alt="KKO·OCTO 조명 촉수 LED 발광 및 3단계 무드등 3D 렌더링"
+                  />
+                ) : (
+                  <div className="render-placeholder dark">3D 조명 뷰</div>
+                )}
+                <div className="lamp-live-pill">
+                  <Sun size={14} />
+                  <span>현재 조명: <strong>{currentLamp.label}</strong> ({currentLamp.desc})</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="bt-content-col">
+              <div className="bt-banner-text">
+                <span className="eyebrow">05 · LIGHT &amp; SOUND</span>
+                <h2>하루 종일 함께하는 3단계 무드등과 블루투스 5.3 사운드</h2>
+                <p>
+                  조명 촉수에 달린 빨판 버튼으로 빛의 밝기를 3단계로 조절하고, 본체 블루투스 스피커로
+                  낮에는 동요를, 밤에는 잔잔한 자장가를 바로 재생해 보세요.
+                </p>
+
+                <div className="dark-lamp-controls">
+                  {LAMP_LEVELS.map((l) => (
                     <button
-                      key={tr.id}
-                      className={`track-pill ${btTrackId === tr.id ? 'active' : ''}`}
-                      onClick={() => handleSelectTrack(tr.id)}
+                      key={l.level}
+                      className={`dark-lamp-btn ${lampLevel === l.level ? 'active' : ''}`}
+                      onClick={() => setLampLevel(l.level)}
                     >
-                      {tr.emoji} {tr.title}
+                      <strong>{l.label}</strong>
+                      <small>{l.desc}</small>
                     </button>
                   ))}
                 </div>
-                <div className="bt-player-bar">
-                  <button className="play-btn" onClick={handleTogglePlay}>
-                    {btPlaying ? <Pause size={15} /> : <Play size={15} />}
-                    <span>{btPlaying ? '일시정지' : '블루투스 재생'}</span>
+              </div>
+
+              <div className="bt-interactive-widget">
+                <div className="widget-head-row">
+                  <div className="widget-badge">
+                    <Bluetooth size={15} />
+                    <span>BLUETOOTH 5.3 · {btConnected ? '연결됨' : '대기 중'}</span>
+                  </div>
+                  <button className="widget-power-chip" onClick={handleToggleBtPower}>
+                    <Power size={13} /> {btConnected ? '전원 끄기' : '전원 켜기'}
                   </button>
-                  <div className="vol-control">
+                </div>
+
+                <h3>사운드 트랙 재생</h3>
+                <div className="widget-tracks">
+                  {BLUETOOTH_TRACKS.map((tr) => (
+                    <button
+                      key={tr.id}
+                      className={`w-track ${btTrackId === tr.id && btPlaying ? 'active' : ''}`}
+                      onClick={() => {
+                        setBtConnected(true);
+                        setBtTrackId(tr.id);
+                        bluetoothAudio.setVolume(btVolume);
+                        bluetoothAudio.start(tr.id);
+                        setBtPlaying(true);
+                      }}
+                    >
+                      <span>{tr.emoji} {tr.title}</span>
+                      <small>{btTrackId === tr.id && btPlaying ? '재생 중' : '재생'}</small>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="widget-footer-bar">
+                  <button className="btn-stop-audio" onClick={handleTogglePlay}>
+                    {btPlaying ? <Pause size={14} /> : <Play size={14} />}
+                    <span>{btPlaying ? '일시정지' : '선택 트랙 재생'}</span>
+                  </button>
+                  <div className="vol-control dark">
                     <Volume2 size={15} />
                     <input
                       type="range"
@@ -590,209 +1131,50 @@ export default function App() {
                 </div>
               </div>
             </div>
-          </aside>
-        </div>
-
-        <div className="scroll-cue">
-          <a href="#features">
-            <span>한눈에 보는 꼬옥토 핵심 포인트</span>
-            <ArrowDown size={15} />
-          </a>
+          </div>
         </div>
       </section>
 
-      {/* Section 1: Concise 4-Point Product Overview */}
-      <section id="features" className="story-section">
+      {/* SECTION 06. STRUCTURE & SPECIFICATIONS — 제품 구조와 스펙 */}
+      <section id="specs" className="specs-section reveal-section">
         <div className="section-inner">
           <div className="section-heading">
-            <span className="eyebrow">01 · KKO·OCTO AT A GLANCE</span>
-            <h2>한눈에 보는 꼬옥토(KKO·OCTO) 핵심 포인트</h2>
+            <span className="eyebrow">06 · STRUCTURE &amp; SPECIFICATIONS</span>
+            <h2>제품 구조와 상세 스펙 · 3종 투톤 컬러</h2>
             <p>
-              5~7세 아이가 책상 위에서 직접 만지고, 구부리고, 붙이며 스스로 정리하는 즐거움을 느끼도록 설계했습니다.
+              5~7세 아이의 손 크기와 책상 환경을 고려한 치수, 안전한 무독성 실리콘 소재와 모듈 구조를 확인하세요.
             </p>
           </div>
 
-          <div className="feature-cards-4">
-            <article className="f-card">
-              <div className="f-icon">🐙</div>
-              <h3>일정 굵기 · 나선형 촉수</h3>
-              <p>
-                실리콘 심지(와이어 코어)가 들어가 중간부터 끝까지 일정한 굵기로 뭉특하며, 나선형으로 돌돌 감아 물건을 보관할 수 있습니다.
-              </p>
-            </article>
-
-            <article className="f-card">
-              <div className="f-icon">🔘</div>
-              <h3>빨판형 전원 · 조명 버튼</h3>
-              <p>
-                문어 몸통 앞쪽의 귀여운 빨판 모양 버튼 2개로 전원/블루투스와 3단계 조명을 아이도 직관적으로 켜고 끌 수 있습니다.
-              </p>
-            </article>
-
-            <article className="f-card">
-              <div className="f-icon">🧩</div>
-              <h3>조립형 머리 · 투톤 바디</h3>
-              <p>
-                하단 다리 컬러에서 상단 촉수 컬러로 자연스럽게 이어지는 그라데이션 몸통과, 스냅·자석 방식으로 분리·조립되는 머리 구조입니다.
-              </p>
-            </article>
-
-            <article className="f-card">
-              <div className="f-icon">🧲</div>
-              <h3>탈부착·이동 자석 바닥판</h3>
-              <p>
-                자석 바닥판 위에서 손쉽게 탈부착하고 책상·자석 보드·벽면 등 원하는 위치로 옮겨 흔들림 없이 고정합니다.
-              </p>
-            </article>
-          </div>
-
-          <div className="usage-showcase">
-            <div className="usage-copy">
-              <span className="eyebrow">5–7세 책상 꾸미기 + 다용도 정리</span>
-              <h3>왜 ‘컵’ 대신 ‘흡착패드 + 꼬아서 보관’할까요?</h3>
-              <ul className="check-list">
-                <li>
-                  <CheckCircle2 size={18} />
-                  <span>
-                    <strong>흡착패드로 착! 붙고 촉수로 감싸고:</strong> 촉수 안쪽 5개의 흡착 패드가 색연필·안경·안전가위를 미끄럼 없이 잡아주고, 유연한 촉수가 나선형으로 한 번 더 감싸줍니다.
-                  </span>
-                </li>
-                <li>
-                  <CheckCircle2 size={18} />
-                  <span>
-                    <strong>유연한 조명 촉수 각도 조절:</strong> 뒤쪽 조명 촉수도 원하는 방향으로 부드럽게 꺾어 그림 그릴 때는 아래로, 잘 때는 은은하게 비출 수 있습니다.
-                  </span>
-                </li>
-                <li>
-                  <CheckCircle2 size={18} />
-                  <span>
-                    <strong>자석 바닥판 탈부착 이동:</strong> 책상 매트, 철제 파티션, 냉장고 등 원하는 곳으로 손쉽게 떼어 옮겨 붙일 수 있습니다.
-                  </span>
-                </li>
-              </ul>
-              <div className="usage-actions">
-                <button
-                  className="btn-primary"
-                  onClick={() => {
-                    handleSelectPreset(POSE_PRESETS[1]);
-                    document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
-                  }}
-                >
-                  나선형 색연필 감기 보기
-                </button>
-                <button
-                  className="btn-ghost"
-                  onClick={() => {
-                    handleSelectPreset(POSE_PRESETS[4]);
-                    document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
-                  }}
-                >
-                  자석 벽 부착 보기
-                </button>
-              </div>
+          <div className="structure-strip">
+            <div className="structure-card">
+              <span className="s-badge">PART A</span>
+              <h4>조립형 둥근 자석 머리</h4>
+              <p>구형 자석 크래들과 매칭 캡으로 부드럽게 탈착·정렬되는 둥근 머리 모듈</p>
             </div>
-
-            <div className="usage-visual-grid">
-              <div className="mini-card">
-                <span className="mini-tag">POINT 01</span>
-                <h4>색연필·문구 꼬아 보관</h4>
-                <p>컵 바닥 먼지 걱정 없이, 촉수에 감싸 한눈에 보이게 정리합니다.</p>
-              </div>
-              <div className="mini-card">
-                <span className="mini-tag">POINT 02</span>
-                <h4>안경·머리끈 거치</h4>
-                <p>자기 전 안경이나 머리끈을 걸어두어 아침마다 찾는 수고를 줄입니다.</p>
-              </div>
-              <div className="mini-card">
-                <span className="mini-tag">POINT 03</span>
-                <h4>자석 탈부착 공간 활용</h4>
-                <p>책상 매트, 철제 선반, 벽면 보드로 자유롭게 옮겨 붙일 수 있습니다.</p>
-              </div>
-              <div className="mini-card">
-                <span className="mini-tag">POINT 04</span>
-                <h4>뾰족함 없는 안전 마감</h4>
-                <p>끝이 뭉특한 무독성 실리콘 촉수로 5~7세 아이가 안심하고 만집니다.</p>
-              </div>
+            <div className="structure-card">
+              <span className="s-badge">PART B</span>
+              <h4>와이어 내장 나선형 촉수</h4>
+              <p>일정 굵기의 뭉특한 마감과 머리·본체 비관통 커브 제어</p>
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 2: Bluetooth Speaker & 3-Stage Mood Lamp */}
-      <section id="bluetooth" className="bt-section">
-        <div className="section-inner">
-          <div className="bt-banner">
-            <div className="bt-banner-text">
-              <span className="eyebrow">02 · BLUETOOTH 5.3 + 3-STEP MOOD LAMP</span>
-              <h2>불빛과 음악이 하나로, 하루 종일 함께하는 책상 파트너</h2>
-              <p>
-                몸통 앞쪽 빨판 버튼을 눌러 조명 밝기와 블루투스 스피커를 간편하게 조작하세요.
-                낮에는 동요와 오디오북으로, 밤에는 1단계 링 조명과 자장가로 아이의 하루 루틴을 돕습니다.
-              </p>
-              <div className="routine-grid">
-                <div className="routine-box">
-                  <strong>☀️ 낮 · 그림 &amp; 정리 시간</strong>
-                  <p>조명 촉수를 아래로 꺾고 3단계 밝기 + 경쾌한 동요로 즐거운 책상 놀이</p>
-                </div>
-                <div className="routine-box">
-                  <strong>🌙 밤 · 잠자리 10분 루틴</strong>
-                  <p>1단계 은은한 무드등 + 잔잔한 바다 자장가 사운드로 포근한 수면 유도</p>
-                </div>
-              </div>
+            <div className="structure-card">
+              <span className="s-badge">PART C</span>
+              <h4>촉수별 3구 흡착패드</h4>
+              <p>좌·우·조명 촉수마다 3개씩 배치된 실리콘 흡착컵 &amp; 촉수 조명 버튼</p>
             </div>
-
-            <div className="bt-interactive-widget">
-              <div className="widget-badge">
-                <Bluetooth size={16} />
-                <span>KKO·OCTO SOUND DEMO</span>
-              </div>
-              <h3>블루투스 사운드 미리듣기</h3>
-              <p className="widget-sub">트랙을 누르면 웹 오디오로 바로 재생됩니다</p>
-              <div className="widget-tracks">
-                {BLUETOOTH_TRACKS.map((tr) => (
-                  <button
-                    key={tr.id}
-                    className={`w-track ${btTrackId === tr.id && btPlaying ? 'active' : ''}`}
-                    onClick={() => {
-                      setBtConnected(true);
-                      setBtTrackId(tr.id);
-                      bluetoothAudio.setVolume(btVolume);
-                      bluetoothAudio.start(tr.id);
-                      setBtPlaying(true);
-                    }}
-                  >
-                    <span>{tr.emoji} {tr.title}</span>
-                    <small>{btTrackId === tr.id && btPlaying ? '재생 중' : '재생'}</small>
-                  </button>
-                ))}
-              </div>
-              {btPlaying && (
-                <button
-                  className="btn-stop-audio"
-                  onClick={() => {
-                    bluetoothAudio.stop();
-                    setBtPlaying(false);
-                  }}
-                >
-                  <Pause size={14} /> 음악 멈추기
-                </button>
-              )}
+            <div className="structure-card">
+              <span className="s-badge">PART D</span>
+              <h4>무광 맥세이프 자석 바닥판</h4>
+              <p>4개의 원형 네오디뮴 자석 배열로 책상·철제 벽면에 스냅 고정</p>
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 3: Specs & Safety */}
-      <section id="specs" className="specs-section">
-        <div className="section-inner">
-          <div className="section-heading">
-            <span className="eyebrow">03 · SPECIFICATIONS</span>
-            <h2>제품 요약 스펙 및 컬러 라인업</h2>
           </div>
 
           <div className="specs-grid">
             <div className="spec-card">
-              <ShieldCheck size={20} className="spec-icon" />
+              <div className="spec-card-head">
+                <ShieldCheck size={20} className="spec-icon" />
+                <h3>제품 상세 사양</h3>
+              </div>
               <dl>
                 <div>
                   <dt>브랜드 · 제품명</dt>
@@ -808,11 +1190,11 @@ export default function App() {
                 </div>
                 <div>
                   <dt>구조 및 소재</dt>
-                  <dd>무독성 실리콘(일정 굵기 뭉특 촉수 + 와이어 심지), 흡착 패드, 조립식 머리 모듈, 탈부착 자석 바닥판</dd>
+                  <dd>무독성 실리콘(일정 굵기 뭉특 촉수 + 와이어 심지), 3구 흡착 패드, 둥근 자석 머리 모듈, 독립 탈착 뒤쪽 촉수 3종, 무광 맥세이프 4자석 바닥판</dd>
                 </div>
                 <div>
                   <dt>조작 버튼</dt>
-                  <dd>본체 전면 빨판형 듀얼 버튼 (전원·블루투스 / 3단계 조명)</dd>
+                  <dd>본체 전면 빨판 버튼(전원·블루투스) / 조명 촉수 빨판 버튼(3단계 조명)</dd>
                 </div>
                 <div>
                   <dt>사운드 · 조명</dt>
@@ -823,7 +1205,7 @@ export default function App() {
 
             <div className="palette-summary-card">
               <h3>투톤 그라데이션 3종 컬러</h3>
-              <p>하단 다리에서 상단 촉수로 자연스럽게 이어지는 3가지 감성 컬러입니다.</p>
+              <p>하단 다리에서 상단 촉수로 자연스럽게 이어지는 3가지 컬러 라인업을 클릭해 바로 적용해 보세요.</p>
               <div className="palette-rows">
                 {Object.values(COLOR_THEMES).map((c) => (
                   <button
@@ -831,7 +1213,7 @@ export default function App() {
                     className={`palette-row ${themeId === c.id ? 'active' : ''}`}
                     onClick={() => {
                       setThemeId(c.id);
-                      document.getElementById('studio')?.scrollIntoView({ behavior: 'smooth' });
+                      scrollToSection('experience');
                     }}
                   >
                     <span className="p-swatches">
@@ -846,8 +1228,41 @@ export default function App() {
                   </button>
                 ))}
               </div>
+
+              <div className="spec-detail-thumbs">
+                {showcaseRenders.featHead && (
+                  <div className="detail-thumb" onClick={() => handleJumpToExperience(0, 'head_assembly', { headAssembled: false })}>
+                    <img src={showcaseRenders.featHead} alt="둥근 머리 자석 구조 상세" />
+                    <span>둥근 머리 자석 구조</span>
+                  </div>
+                )}
+                {showcaseRenders.featMagnet && (
+                  <div className="detail-thumb" onClick={() => handleJumpToExperience(0, 'under_magnet', { magnetDetached: true })}>
+                    <img src={showcaseRenders.featMagnet} alt="무광 자석 바닥판 상세" />
+                    <span>무광 맥세이프 바닥판</span>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* SECTION 07. FINAL CTA — 마무리 */}
+      <section id="final-cta" className="final-cta-section reveal-section">
+        <div className="final-cta-card">
+          <span className="eyebrow">07 · CREATE YOUR OWN OCTO</span>
+          <h2>나만의 꼬옥토를 완성해 보세요.</h2>
+          <p>
+            원하는 컬러를 고르고, 촉수를 자유롭게 구부려 소품을 붙인 뒤 자석 바닥판으로 책상과 벽면을 꾸며보세요.
+          </p>
+          <button
+            className="btn-primary final-cta-btn"
+            onClick={() => scrollToSection('experience')}
+          >
+            <Move3d size={17} />
+            3D 체험 영역으로 이동
+          </button>
         </div>
       </section>
 
@@ -855,11 +1270,21 @@ export default function App() {
         <div className="section-inner footer-inner">
           <div>
             <strong>KKO·OCTO (꼬옥토) — Ocean-inspired Kids Lifestyle</strong>
-            <p>Rhino 3D 모델 기반 인터랙티브 제품 쇼케이스 · GitHub Pages 공유 대응</p>
+            <p>Rhino 3D 모델 기반 인터랙티브 제품 쇼케이스 · GitHub Pages &amp; Vercel 배포 대응</p>
           </div>
           <span className="footer-note">5–7세 아이들의 즐거운 책상 정리 습관을 응원합니다.</span>
         </div>
       </footer>
+
+      {draggingTrayItem && (
+        <div
+          className="tray-drag-ghost"
+          style={{ left: draggingTrayItem.x, top: draggingTrayItem.y }}
+        >
+          <span>{draggingTrayItem.item.emoji}</span>
+          <span>{draggingTrayItem.item.label}</span>
+        </div>
+      )}
     </div>
   );
 }

@@ -10,11 +10,16 @@ const DEG2RAD = Math.PI / 180;
 export class TentacleRig {
   constructor(partData, options = {}) {
     this.curlAxis = new THREE.Vector3(...(options.curlAxis || [0, 0, 1])).normalize();
-    // Helical pitch axis orthogonal to curlAxis & Y so large curls spiral cleanly
     this.pitchAxis = new THREE.Vector3(this.curlAxis.z, 0, -this.curlAxis.x).normalize();
     this.lockStart = options.lockStart ?? 0.14;
     this.lockEnd = options.lockEnd ?? 0.34;
     this.isLampNeck = Boolean(options.isLampNeck);
+    this.sideSign = options.sideSign ?? (this.curlAxis.z >= 0 ? 1 : -1); // +1 right, -1 left
+
+    // Outward tilt axis (tilts tentacle outward/forward away from head when spiraling)
+    // and upward helix axis so spirals climb cleanly upward instead of digging into the head.
+    this.tiltOutAxis = new THREE.Vector3(0.32, 0, -this.sideSign * 0.95).normalize();
+    this.helixUpAxis = new THREE.Vector3(this.sideSign * 0.12, 1.0, 0.14).normalize();
 
     this.restPositions = new Float32Array(partData.positions);
     this.restNormals = new Float32Array(partData.normals);
@@ -35,10 +40,12 @@ export class TentacleRig {
     }
 
     this.restSegDirs = [];
+    this.restSegLens = [];
     this.restTangents = [];
     for (let i = 0; i < N - 1; i++) {
       const d = new THREE.Vector3().subVectors(this.restSpine[i + 1], this.restSpine[i]);
       this.restSegDirs.push(d);
+      this.restSegLens.push(d.length());
       this.restTangents.push(d.clone().normalize());
     }
     this.restTangents.push(this.restTangents[N - 2].clone());
@@ -108,10 +115,14 @@ export class TentacleRig {
     this._qBendZ = new THREE.Quaternion();
     this._qTwist = new THREE.Quaternion();
     this._qCurl = new THREE.Quaternion();
-    this._qHelix = new THREE.Quaternion();
+    this._qTilt = new THREE.Quaternion();
+    this._qAlign = new THREE.Quaternion();
     this._axisX = new THREE.Vector3(1, 0, 0);
     this._axisZ = new THREE.Vector3(0, 0, 1);
     this._segVec = new THREE.Vector3();
+    this._dirA = new THREE.Vector3();
+    this._dirB = new THREE.Vector3();
+    this._headCenter = new THREE.Vector3(0, 19.8, 0);
     this._tmpP = new THREE.Vector3();
     this._tmpQ = new THREE.Quaternion();
     this._tmpOff = new THREE.Vector3();
@@ -128,42 +139,143 @@ export class TentacleRig {
     const radBendZ = bendZ * DEG2RAD;
     const radCurl = curl * DEG2RAD;
     const radTwist = twist * DEG2RAD;
-    // Helical pitch offset kicks in smoothly for spiral curls (>90 deg)
-    const helixSign = this.curlAxis.z >= 0 ? 1 : -1;
-    const radHelix = this.isLampNeck
-      ? 0
-      : Math.max(0, Math.abs(curl) - 65) * 0.22 * DEG2RAD * helixSign * Math.sign(curl || 1);
+
+    // For side tentacles: positive curl opens outward & spirals UPWARD along helixUpAxis
+    const posCurlFrac = !this.isLampNeck && curl > 0 ? Math.min(1, curl / 110) : 0;
+    const tiltTotalRad = posCurlFrac * 54 * DEG2RAD;
+    const negCurlRad = !this.isLampNeck && curl < 0 ? curl * DEG2RAD : 0;
 
     for (let i = 0; i < N - 1; i++) {
       const s0 = this.s[i];
       const s1 = this.s[i + 1];
 
       const dwRoot =
-        smoothstep(this.lockStart, this.lockEnd + 0.38, s1) -
-        smoothstep(this.lockStart, this.lockEnd + 0.38, s0);
+        smoothstep(this.lockStart, this.lockEnd + 0.42, s1) -
+        smoothstep(this.lockStart, this.lockEnd + 0.42, s0);
       const dwTwist =
-        smoothstep(this.lockStart + 0.02, 0.72, s1) -
-        smoothstep(this.lockStart + 0.02, 0.72, s0);
-      const dwCurl =
-        smoothstep(0.24, 0.96, s1) -
-        smoothstep(0.24, 0.96, s0);
+        smoothstep(this.lockStart + 0.02, 0.78, s1) -
+        smoothstep(this.lockStart + 0.02, 0.78, s0);
 
       this._qBendX.setFromAxisAngle(this._axisX, radBendX * dwRoot);
       this._qBendZ.setFromAxisAngle(this._axisZ, radBendZ * dwRoot);
       this._qTwist.setFromAxisAngle(this.restTangents[i], radTwist * dwTwist);
-      this._qCurl.setFromAxisAngle(this.curlAxis, radCurl * dwCurl);
-      this._qHelix.setFromAxisAngle(this.pitchAxis, radHelix * dwCurl);
+
+      if (this.isLampNeck) {
+        const dwCurl =
+          smoothstep(0.24, 0.96, s1) -
+          smoothstep(0.24, 0.96, s0);
+        this._qCurl.setFromAxisAngle(this.curlAxis, radCurl * dwCurl);
+        this._qTilt.identity();
+      } else if (curl >= 0) {
+        // 1) Smooth outward-tangential pitch-out above head shoulder (s: 0.20 -> 0.46)
+        const dwTilt =
+          smoothstep(0.20, 0.46, s1) -
+          smoothstep(0.20, 0.46, s0);
+        // 2) Smooth upward-rising corkscrew spiral around helixUpAxis (s: 0.34 -> 0.98)
+        const dwHelix =
+          smoothstep(0.34, 0.98, s1) -
+          smoothstep(0.34, 0.98, s0);
+
+        this._qTilt.setFromAxisAngle(this.tiltOutAxis, tiltTotalRad * dwTilt);
+        this._qCurl.setFromAxisAngle(this.helixUpAxis, radCurl * this.sideSign * dwHelix);
+      } else {
+        // Negative curl: bends cleanly outward/backward without entering head
+        const dwNeg =
+          smoothstep(0.26, 0.95, s1) -
+          smoothstep(0.26, 0.95, s0);
+        this._qTilt.identity();
+        this._qCurl.setFromAxisAngle(this.curlAxis, negCurlRad * 0.65 * dwNeg);
+      }
 
       this._qStep
         .copy(this._qBendX)
         .multiply(this._qBendZ)
         .multiply(this._qTwist)
-        .multiply(this._qCurl)
-        .multiply(this._qHelix);
+        .multiply(this._qTilt)
+        .multiply(this._qCurl);
 
       this._segVec.copy(this.restSegDirs[i]).applyQuaternion(this.currQuats[i]);
       this.currSpine[i + 1].copy(this.currSpine[i]).add(this._segVec);
       this.currQuats[i + 1].copy(this.currQuats[i]).multiply(this._qStep).normalize();
+    }
+
+    this.enforceCollisionFreeSpine();
+  }
+
+  /**
+   * Projects spine points cleanly outside the head dome, body hub, and desk floor
+   * while preserving exact segment lengths and smooth parallel-transported orientations.
+   */
+  enforceCollisionFreeSpine() {
+    const N = this.numSpine;
+    const headSafeR = this.isLampNeck ? 16.8 : 16.4;
+    const bodySafeR = 24.4;
+    const floorSafeY = 4.5;
+
+    let anyAdjusted = false;
+
+    for (let iter = 0; iter < 3; iter++) {
+      for (let i = 1; i < N; i++) {
+        const sVal = this.s[i];
+        if (sVal < 0.16) continue;
+
+        const p = this.currSpine[i];
+
+        // 1. Head Dome spherical clearance (center (0, 19.8, 0), R=12 + tentacle R=4.25)
+        this._tmpP.subVectors(p, this._headCenter);
+        const distHead = this._tmpP.length();
+        if (distHead < headSafeR && distHead > 1e-5) {
+          this._tmpP.multiplyScalar(headSafeR / distHead);
+          p.copy(this._headCenter).add(this._tmpP);
+          anyAdjusted = true;
+        }
+
+        // 2. Body Hub cylindrical clearance below head (y < 16.8, s >= 0.24)
+        if (sVal >= 0.24 && p.y < 16.8) {
+          const rXZ = Math.hypot(p.x, p.z);
+          if (rXZ < bodySafeR && rXZ > 1e-5) {
+            const scale = bodySafeR / rXZ;
+            p.x *= scale;
+            p.z *= scale;
+            anyAdjusted = true;
+          }
+        }
+
+        // 3. Floor clearance above baseplate (s >= 0.22)
+        if (sVal >= 0.22 && p.y < floorSafeY) {
+          p.y = floorSafeY;
+          anyAdjusted = true;
+        }
+      }
+
+      if (!anyAdjusted) break;
+
+      // Re-enforce exact segment lengths sequentially so the silicone tube never stretches/squashes
+      for (let i = 0; i < N - 1; i++) {
+        this._segVec.subVectors(this.currSpine[i + 1], this.currSpine[i]);
+        const len = this._segVec.length();
+        if (len > 1e-6) {
+          this._segVec.multiplyScalar(this.restSegLens[i] / len);
+          this.currSpine[i + 1].copy(this.currSpine[i]).add(this._segVec);
+        }
+      }
+    }
+
+    if (anyAdjusted) {
+      // Smoothly re-align frame quaternions to the collision-free spine tangents
+      for (let i = 0; i < N - 1; i++) {
+        this._dirA.copy(this.restTangents[i]).applyQuaternion(this.currQuats[i]).normalize();
+        this._dirB.subVectors(this.currSpine[i + 1], this.currSpine[i]);
+        if (this._dirB.lengthSq() > 1e-8) {
+          this._dirB.normalize();
+          this._qAlign.setFromUnitVectors(this._dirA, this._dirB);
+          this.currQuats[i].premultiply(this._qAlign).normalize();
+          if (i < N - 2) {
+            this.currQuats[i + 1].premultiply(this._qAlign).normalize();
+          }
+        }
+      }
+      this.currQuats[N - 1].copy(this.currQuats[N - 2]);
     }
   }
 
@@ -239,40 +351,69 @@ export class TentacleRig {
     return { position, restPosition, quaternion, tangent };
   }
 
+  getClosestT(localPoint) {
+    let bestIdx = 0;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < this.numSpine; i++) {
+      const dSq = this.currSpine[i].distanceToSquared(localPoint);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = i;
+      }
+    }
+    return this.s[bestIdx];
+  }
+
   /**
-   * Multi-joint 3D drag solver:
-   * - mode='mid' (t~0.48): primarily adjusts (bendX, bendZ)
-   * - mode='tip' (t~0.88): adjusts (bendX, bendZ, curl, twist) for full spiral & omnidirectional bending
+   * Smooth multi-joint 3D drag solver supporting any grabbed parameter tHandle along the tentacle.
    */
-  solveToTarget(localTarget, currentPose, mode = 'tip') {
+  solveToTarget(localTarget, currentPose, modeOrT = 'tip') {
+    const tHandle =
+      typeof modeOrT === 'number'
+        ? Math.max(0.26, Math.min(0.95, modeOrT))
+        : modeOrT === 'mid'
+        ? 0.48
+        : 0.88;
+
     let best = { ...currentPose };
-    const tHandle = mode === 'mid' ? 0.48 : 0.88;
-    const keys = mode === 'mid' ? ['bendX', 'bendZ'] : ['bendX', 'bendZ', 'curl', 'twist'];
+    const keys =
+      tHandle < 0.56
+        ? ['bendX', 'bendZ']
+        : ['bendX', 'bendZ', 'curl', 'twist'];
+
     const limits = this.isLampNeck
       ? {
           bendX: [-95, 95],
           bendZ: [-95, 95],
-          curl: [-60, 120],
+          curl: [-55, 115],
           twist: [-120, 120],
         }
       : {
-          bendX: [-120, 120],
-          bendZ: [-120, 120],
-          curl: [-120, 360],
+          bendX: [-115, 115],
+          bendZ: [-115, 115],
+          curl: [-90, 360],
           twist: [-180, 180],
         };
 
     const evalErr = (p) => {
       this.computeSpineOnly(p);
       const pt = this.getFrameAt(tHandle).position;
-      return pt.distanceToSquared(localTarget);
+      const dSq = pt.distanceToSquared(localTarget);
+      // Slight damping toward current pose prevents erratic spin when dragging past reach
+      const reg =
+        ((p.bendX - currentPose.bendX) ** 2 +
+          (p.bendZ - currentPose.bendZ) ** 2 +
+          0.25 * (p.curl - currentPose.curl) ** 2 +
+          0.2 * (p.twist - currentPose.twist) ** 2) *
+        0.004;
+      return dSq + reg;
     };
 
     let bestErr = evalErr(best);
-    const steps = mode === 'mid' ? [14, 6, 2] : [20, 9, 3.5, 1.2];
+    const steps = tHandle < 0.56 ? [14, 6, 2, 0.8] : [18, 8, 3.2, 1.0];
     for (const step of steps) {
       for (const k of keys) {
-        const curStep = k === 'curl' || k === 'twist' ? step * 1.6 : step;
+        const curStep = k === 'curl' || k === 'twist' ? step * 1.45 : step;
         for (const dir of [-1, 1]) {
           const cand = { ...best };
           cand[k] = Math.max(limits[k][0], Math.min(limits[k][1], cand[k] + dir * curStep));

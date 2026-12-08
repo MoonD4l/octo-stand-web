@@ -5,45 +5,55 @@ export const EXAMPLE_ITEMS = [
     id: 'crayon',
     label: '크레파스',
     emoji: '🖍️',
-    defaultPad: { side: 'right', padIndex: 2 },
+    defaultPad: { side: 'right', padIndex: 1 },
     recommendedCurl: 265,
+    clearanceRadius: 1.75,
   },
   {
     id: 'pencil',
     label: '색연필',
     emoji: '✏️',
-    defaultPad: { side: 'left', padIndex: 2 },
+    defaultPad: { side: 'left', padIndex: 1 },
     recommendedCurl: 265,
+    clearanceRadius: 1.35,
   },
   {
     id: 'scissors',
     label: '안전가위',
     emoji: '✂️',
-    defaultPad: { side: 'right', padIndex: 1 },
+    defaultPad: { side: 'right', padIndex: 0 },
     recommendedCurl: 185,
+    clearanceRadius: 1.15,
   },
   {
     id: 'glasses',
     label: '안경',
     emoji: '👓',
-    defaultPad: { side: 'left', padIndex: 3 },
+    defaultPad: { side: 'left', padIndex: 2 },
     recommendedCurl: 95,
+    clearanceRadius: 1.2,
   },
   {
     id: 'scrunchie',
     label: '머리끈',
     emoji: '🎀',
-    defaultPad: { side: 'right', padIndex: 3 },
+    defaultPad: { side: 'right', padIndex: 2 },
     recommendedCurl: 115,
+    clearanceRadius: 1.25,
   },
   {
     id: 'card',
     label: '그림카드',
     emoji: '⭐',
-    defaultPad: { side: 'left', padIndex: 4 },
+    defaultPad: { side: 'left', padIndex: 2 },
     recommendedCurl: 65,
+    clearanceRadius: 0.75,
   },
 ];
+
+export function getPropSpec(type) {
+  return EXAMPLE_ITEMS.find((it) => it.id === type) || EXAMPLE_ITEMS[0];
+}
 
 function tagAllChildren(group, itemUid) {
   group.traverse((obj) => {
@@ -57,7 +67,7 @@ function tagAllChildren(group, itemUid) {
 
 /**
  * Builds a 3D prop anchored at (0, 0, 0) in suction-pad local coordinates
- * (+Y points outward from the suction cup face).
+ * (+Y points outward from the suction cup face; cup rim sits at y = 0.72..0.85).
  */
 export function buildExampleItemMesh(type, itemUid, variantIndex = 0) {
   const g = new THREE.Group();
@@ -69,17 +79,17 @@ export function buildExampleItemMesh(type, itemUid, variantIndex = 0) {
     const paperMat = new THREE.MeshStandardMaterial({ color: '#fffaf0', roughness: 0.65 });
     const body = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.7, 19, 20), waxMat);
     body.rotation.z = Math.PI / 2;
-    body.position.y = 2.3;
+    body.position.y = 1.92;
     g.add(body);
 
     const wrapper = new THREE.Mesh(new THREE.CylinderGeometry(1.76, 1.76, 12.5, 20), paperMat);
     wrapper.rotation.z = Math.PI / 2;
-    wrapper.position.y = 2.3;
+    wrapper.position.y = 1.92;
     g.add(wrapper);
 
     const tip = new THREE.Mesh(new THREE.ConeGeometry(1.7, 3.8, 20), waxMat);
     tip.rotation.z = -Math.PI / 2;
-    tip.position.set(11.4, 2.3, 0);
+    tip.position.set(11.4, 1.92, 0);
     g.add(tip);
   } else if (type === 'pencil') {
     const bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.4 });
@@ -88,22 +98,22 @@ export function buildExampleItemMesh(type, itemUid, variantIndex = 0) {
 
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, 24, 6), bodyMat);
     shaft.rotation.z = Math.PI / 2;
-    shaft.position.y = 2.0;
+    shaft.position.y = 1.55;
     g.add(shaft);
 
     const cone = new THREE.Mesh(new THREE.ConeGeometry(1.3, 3.6, 16), woodMat);
     cone.rotation.z = -Math.PI / 2;
-    cone.position.set(13.8, 2.0, 0);
+    cone.position.set(13.8, 1.55, 0);
     g.add(cone);
 
     const lead = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.5, 16), bodyMat);
     lead.rotation.z = -Math.PI / 2;
-    lead.position.set(15.0, 2.0, 0);
+    lead.position.set(15.0, 1.55, 0);
     g.add(lead);
 
     const eraser = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.35, 2.4, 16), eraserMat);
     eraser.rotation.z = Math.PI / 2;
-    eraser.position.set(-13.2, 2.0, 0);
+    eraser.position.set(-13.2, 1.55, 0);
     g.add(eraser);
   } else if (type === 'scissors') {
     const handleMat = new THREE.MeshStandardMaterial({ color: '#8ad8c7', roughness: 0.45 });
@@ -111,21 +121,21 @@ export function buildExampleItemMesh(type, itemUid, variantIndex = 0) {
 
     const loop1 = new THREE.Mesh(new THREE.TorusGeometry(2.3, 0.55, 12, 24), handleMat);
     loop1.rotation.x = Math.PI / 2;
-    loop1.position.set(-5.8, 1.8, -2.5);
+    loop1.position.set(-5.8, 0.92, -2.5);
     g.add(loop1);
 
     const loop2 = new THREE.Mesh(new THREE.TorusGeometry(2.3, 0.55, 12, 24), handleMat);
     loop2.rotation.x = Math.PI / 2;
-    loop2.position.set(-5.8, 1.8, 2.5);
+    loop2.position.set(-5.8, 0.92, 2.5);
     g.add(loop2);
 
     const blade1 = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.45, 1.5), bladeMat);
-    blade1.position.set(2.5, 1.8, -0.5);
+    blade1.position.set(2.5, 0.85, -0.5);
     blade1.rotation.y = 0.08;
     g.add(blade1);
 
     const blade2 = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.45, 1.5), bladeMat);
-    blade2.position.set(2.5, 2.1, 0.5);
+    blade2.position.set(2.5, 1.15, 0.5);
     blade2.rotation.y = -0.08;
     g.add(blade2);
   } else if (type === 'glasses') {
@@ -137,25 +147,25 @@ export function buildExampleItemMesh(type, itemUid, variantIndex = 0) {
       roughness: 0.1,
     });
     const rL = new THREE.Mesh(new THREE.TorusGeometry(3.5, 0.5, 14, 30), frameMat);
-    rL.position.set(-4.6, 3.8, 0);
+    rL.position.set(-4.3, 4.35, 0);
     g.add(rL);
     const rR = new THREE.Mesh(new THREE.TorusGeometry(3.5, 0.5, 14, 30), frameMat);
-    rR.position.set(4.6, 3.8, 0);
+    rR.position.set(4.3, 4.35, 0);
     g.add(rR);
     const lL = new THREE.Mesh(new THREE.CircleGeometry(3.2, 24), lensMat);
-    lL.position.set(-4.6, 3.8, 0);
+    lL.position.set(-4.3, 4.35, 0);
     g.add(lL);
     const lR = new THREE.Mesh(new THREE.CircleGeometry(3.2, 24), lensMat);
-    lR.position.set(4.6, 3.8, 0);
+    lR.position.set(4.3, 4.35, 0);
     g.add(lR);
     const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 2.6, 12), frameMat);
     bridge.rotation.z = Math.PI / 2;
-    bridge.position.set(0, 4.3, 0);
+    bridge.position.set(0, 4.85, 0);
     g.add(bridge);
   } else if (type === 'scrunchie') {
     const mat = new THREE.MeshStandardMaterial({ color: '#ffd670', roughness: 0.72 });
-    const torus = new THREE.Mesh(new THREE.TorusGeometry(3.3, 1.15, 16, 28), mat);
-    torus.position.set(0, 3.2, 0);
+    const torus = new THREE.Mesh(new THREE.TorusGeometry(3.2, 1.05, 16, 28), mat);
+    torus.position.set(0, 4.5, 0);
     g.add(torus);
   } else if (type === 'card') {
     const cardCanvas = document.createElement('canvas');
@@ -188,7 +198,7 @@ export function buildExampleItemMesh(type, itemUid, variantIndex = 0) {
         new THREE.MeshStandardMaterial({ color: '#f3ebd8' }),
       ]
     );
-    card.position.set(0, 5.2, 0);
+    card.position.set(0, 5.05, 0);
     g.add(card);
   }
 
